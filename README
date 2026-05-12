@@ -1,0 +1,273 @@
+# ROS2 Signal Processing Pipeline
+
+## Project Overview
+
+A modular signal processing pipeline built with ROS2 (Humble), featuring a strict separation between core processing logic and ROS integration. The system publishes synthetic time-series data (sine waves with Gaussian noise), processes it through Moving Average and Low Pass filters, and outputs filtered results from both a C++ node and a Python node using pybind11 bindings.
+
+---
+
+## Project Structure
+
+```
+ros2_ws/
+├── src/
+│   ├── signal_processing_lib/          # Standalone C++ library — NO ROS dependency
+│   │   ├── CMakeLists.txt              # Independent build (no ament/catkin)
+│   │   ├── include/signal_processing/
+│   │   │   ├── moving_average.hpp      # Template: MovingAverage<T>
+│   │   │   └── low_pass_filter.hpp     # Template: LowPassFilter<T>
+│   │   ├── bindings/
+│   │   │   └── python_bindings.cpp     # pybind11 bindings
+│   │   └── build/                      # Standalone build output
+│   │
+│   ├── signal_publisher/               # ROS2 package — data publisher
+│   │   ├── CMakeLists.txt
+│   │   ├── package.xml
+│   │   └── src/
+│   │       └── publisher_node.cpp
+│   │
+│   └── signal_processors/             # ROS2 package — C++ and Python nodes
+│       ├── CMakeLists.txt
+│       ├── package.xml
+│       ├── src/
+│       │   └── cpp_processor_node.cpp
+│       └── scripts/
+│           └── python_processor_node.py
+├── build/
+├── install/
+└── log/
+```
+
+---
+
+## Design Decisions
+
+### 1. Strict Library Independence
+`signal_processing_lib` has zero ROS dependencies. It uses only standard C++17 headers (`<deque>`, `<stdexcept>`). This makes it reusable in embedded systems, simulation environments, or any non-ROS robotics project.
+
+### 2. C++ Templates for Type Genericity
+Both filters are implemented as `template <typename T>` classes, allowing a single codebase to handle `int32_t` and `float` streams without code duplication.
+
+### 3. pybind11 for Python Bindings
+The Python node uses the same compiled C++ library through pybind11 bindings, ensuring identical filter behaviour between the C++ and Python nodes.
+
+### 4. Streaming Design
+Both filters process data sample-by-sample via an `update(T sample)` method, making them suitable for real-time streaming without buffering entire signals.
+
+### 5. Header-Only Core Library
+The filter classes are implemented entirely in header files. This simplifies integration — the ROS processor node only needs to add the include path, with no linking required for the core logic.
+
+---
+
+## Prerequisites
+
+| Requirement | Version |
+|---|---|
+| Operating System | Ubuntu 22.04 LTS |
+| ROS2 | Humble Hawksbill |
+| CMake | 3.14+ |
+| C++ Compiler | GCC 11+ (C++17) |
+| Python | 3.10 |
+| pybind11 | System package |
+| colcon | Latest |
+
+### Install prerequisites
+
+```bash
+sudo apt update
+sudo apt install -y build-essential cmake git python3-pip python3-dev
+sudo apt install -y python3-pybind11 python3-colcon-common-extensions python3-rosdep
+sudo apt install -y ros-humble-desktop ros-dev-tools
+```
+
+---
+
+## Build Instructions
+
+### Step 1 — Build the standalone signal processing library independently
+
+```bash
+cd ~/ros2_ws/src/signal_processing_lib
+mkdir -p build && cd build
+cmake ..
+make -j$(nproc)
+
+# Verify Python bindings work
+python3 -c "import sys; sys.path.insert(0,'.'); import signal_processing_py; print('Library OK')"
+```
+
+### Step 2 — Build the full ROS2 workspace
+
+```bash
+cd ~/ros2_ws
+colcon build --symlink-install
+source install/setup.bash
+```
+
+### Step 3 — Add to .bashrc for persistent sourcing
+
+```bash
+echo "source /opt/ros/humble/setup.bash" >> ~/.bashrc
+echo "source ~/ros2_ws/install/setup.bash" >> ~/.bashrc
+source ~/.bashrc
+```
+
+---
+
+## Execution Instructions
+
+Open four separate terminal windows. Source the workspace in each.
+
+### Terminal 1 — Data Publisher Node
+
+```bash
+source ~/ros2_ws/install/setup.bash
+ros2 run signal_publisher publisher_node
+```
+
+Expected output:
+```
+[INFO] [signal_publisher]: Publisher started at 10 Hz
+```
+
+### Terminal 2 — C++ Processing Node
+
+```bash
+source ~/ros2_ws/install/setup.bash
+ros2 run signal_processors cpp_processor_node
+```
+
+Expected output:
+```
+[INFO] [cpp_processor]: C++ processor ready
+```
+
+### Terminal 3 — Python Processing Node
+
+```bash
+source ~/ros2_ws/install/setup.bash
+python3 ~/ros2_ws/src/signal_processors/scripts/python_processor_node.py
+```
+
+Expected output:
+```
+[INFO] [py_processor]: Python processor ready
+```
+
+### Terminal 4 — Verification
+
+```bash
+source ~/ros2_ws/install/setup.bash
+ros2 topic list
+```
+
+---
+
+## Verification
+
+### Check all topics are publishing
+
+```bash
+ros2 topic list
+```
+
+Expected topics:
+```
+/signal/int
+/signal/float
+/filtered/cpp/ma/int
+/filtered/cpp/ma/float
+/filtered/cpp/lp/int
+/filtered/cpp/lp/float
+/filtered/py/ma/int
+/filtered/py/ma/float
+/filtered/py/lp/int
+/filtered/py/lp/float
+```
+
+### Echo live filtered data
+
+```bash
+# C++ moving average output
+ros2 topic echo /filtered/cpp/ma/float
+
+# Python low pass output
+ros2 topic echo /filtered/py/lp/float
+```
+
+### Check publish rate (should be ~10 Hz)
+
+```bash
+ros2 topic hz /signal/float
+ros2 topic hz /filtered/cpp/ma/float
+ros2 topic hz /filtered/py/ma/float
+```
+
+### Visualize with rqt_plot
+
+```bash
+/opt/ros/humble/lib/rqt_plot/rqt_plot
+```
+
+Add these topics in the Topic field using the + button:
+- `/signal/float/data`
+- `/filtered/cpp/ma/float/data`
+- `/filtered/cpp/lp/float/data`
+- `/filtered/py/ma/float/data`
+
+---
+
+## Signal Definition
+
+The publisher generates a composite sine wave with Gaussian noise:
+
+```
+signal(t) = 2.0 × sin(2π × 1.0 × t)   [1 Hz component]
+           + 1.0 × sin(2π × 3.0 × t)   [3 Hz component]
+           + N(0, 0.3)                  [Gaussian noise]
+```
+
+Integer stream: signal × 100 cast to int32  
+Float stream: signal cast to float32  
+Publish rate: 10 Hz (100ms timer)
+
+---
+
+## Filter Parameters
+
+| Filter | Parameter | Value | Effect |
+|---|---|---|---|
+| Moving Average | Window size | 5 samples | Averages last 5 samples |
+| Low Pass Filter | Alpha (α) | 0.3 | Heavy smoothing; slow response |
+
+### Moving Average formula
+```
+y[n] = (x[n] + x[n-1] + ... + x[n-W+1]) / W
+```
+
+### Low Pass Filter formula (first-order IIR)
+```
+y[n] = α × x[n] + (1 - α) × y[n-1]
+```
+
+---
+
+## ROS2 Topic Map
+
+```
+[signal_publisher]
+    │
+    ├──► /signal/int   (std_msgs/Int32)
+    └──► /signal/float (std_msgs/Float32)
+              │
+    ┌─────────┴─────────┐
+    │                   │
+[cpp_processor]    [py_processor]
+    │                   │
+    ├── /filtered/cpp/ma/int      ├── /filtered/py/ma/int
+    ├── /filtered/cpp/ma/float    ├── /filtered/py/ma/float
+    ├── /filtered/cpp/lp/int      ├── /filtered/py/lp/int
+    └── /filtered/cpp/lp/float    └── /filtered/py/lp/float
+```
+
+All filtered outputs use `std_msgs/Float64`.

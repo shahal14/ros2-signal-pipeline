@@ -1,0 +1,23 @@
+# ROS2 build artifacts
+build/
+install/
+log/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+
+# C++ build
+*.o
+*.so
+*.a
+src/signal_processing_lib/build/
+
+# VS Code
+.vscode/
+
+# Misc
+*.log
+.DS_Store
